@@ -11,60 +11,64 @@ authors:
 
 ::: warning
 
-Use of raw OpenGL is not supported on [Minecraft 26.2 as it has released with an optional Vulkan backend](https://www.minecraft.net/en-us/article/another-step-towards-vibrant-visuals-for-java-edition). Instead, you must use the `Blaze3D` abstraction layer, which sits between your code and the rendering backend (either OpenGL or Vulkan).
+Use of raw OpenGL is not supported on [Minecraft 26.2 as it has released with an optional Vulkan backend](https://www.minecraft.net/en-us/article/another-step-towards-vibrant-visuals-for-java-edition).
+Use the `Blaze3D` layer, which sits between your code and the backend (OpenGL or Vulkan).
 
 :::
 
-::: warning IMPORTANT UPDATE
+Rendering is split into two phases.
+During extraction, your code records what should be drawn.
+The game builds the buffer and draws it afterward, so the next frame can be extracted while the current one is still drawing.
+`GuiGraphicsExtractor` methods such as `fill` and `fillGradient` only record that state.
+They do not write the HUD buffer themselves.
 
-Starting from 1.21.6, large changes are being implemented to the rendering pipeline, such as moving towards `RenderType`s and `RenderPipeline`s and more importantly, `RenderState`s, with the ultimate goal of being able to prepare the next frame while drawing the current frame. In the "preparation" phase, all game data used for rendering is extracted to `RenderState`s, so another thread can work on drawing that frame while the next frame is being extracted.
-
-For example, in 1.21.8 GUI rendering adopted this model, and `GuiGraphicsExtractor` methods simply add to the render state. The actual uploading to the `BufferBuilder` happens at the end of the preparation phase, after all elements have been added to the `RenderState`. See `GuiRenderer#prepare`.
-
-This article covers the basics of rendering and, while still somewhat relevant, most times there are higher levels of abstractions for better performance and compatibility. For more information, see [Rendering in the World](./world).
-
-:::
-
-This page will cover the basics of rendering using the new system, going over key terminology and concepts.
-
-Although much of rendering in Minecraft is abstracted through the various `GuiGraphicsExtractor` methods, and you'll likely not need to touch anything mentioned here, it's still important to understand the basics of how rendering works.
+This page covers vertex formats, draw modes, and the matrix stack.
+For a custom pipeline that does submit its own vertices, see [Rendering in the World](./world).
 
 ## The `BufferBuilder` {#the-bufferbuilder}
 
-The `BufferBuilder` is the class used to format and upload rendering data to the backend. It is used to create a buffer, which is then uploaded to the backend to draw.
+The `BufferBuilder` formats vertex data and uploads it to the backend.
+
+Most HUD drawing never touches it directly.
+It is still worth knowing how a buffer is laid out, because custom world rendering writes one.
 
 ### Vertex Formats {#vertex-formats}
 
-The `VertexFormat` defines the elements that we include in our data buffer and outlines how these elements should be transmitted to the backend.
+The `VertexFormat` defines which elements a vertex contains, and the order they are written in.
 
-The following default `VertexFormat` elements are available at `DefaultVertexFormat`:
+The following default formats are available at `DefaultVertexFormat`:
 
-| Element                       | Format                                                                                  |
-| ----------------------------- | --------------------------------------------------------------------------------------- |
-| `EMPTY`                       | `{ }`                                                                                   |
-| `BLOCK`                       | `{ position, color, texture uv, texture light (2 shorts), texture normal (3 sbytes) }`  |
-| `NEW_ENTITY`                  | `{ position, color, texture uv, overlay (2 shorts), texture light, normal (3 sbytes) }` |
-| `PARTICLE`                    | `{ position, texture uv, color, texture light }`                                        |
-| `POSITION`                    | `{ position }`                                                                          |
-| `POSITION_COLOR`              | `{ position, color }`                                                                   |
-| `POSITION_COLOR_NORMAL`       | `{ position, color, normal }`                                                           |
-| `POSITION_COLOR_LIGHTMAP`     | `{ position, color, light }`                                                            |
-| `POSITION_TEX`                | `{ position, uv }`                                                                      |
-| `POSITION_TEX_COLOR`          | `{ position, uv, color }`                                                               |
-| `POSITION_COLOR_TEX_LIGHTMAP` | `{ position, color, uv, light }`                                                        |
-| `POSITION_TEX_LIGHTMAP_COLOR` | `{ position, uv, light, color }`                                                        |
-| `POSITION_TEX_COLOR_NORMAL`   | `{ position, uv, color, normal }`                                                       |
+| Element                            | Format                                            |
+| ---------------------------------- | ------------------------------------------------- |
+| `BLOCK`                            | `{ position, color, uv, light }`                  |
+| `CHUNK_DATA_INSTANCED`             | `{ chunk position, chunk visibility }`            |
+| `ENTITY`                           | `{ position, color, uv, overlay, light, normal }` |
+| `ENTITY_GLINT_SPECIAL`             | `{ position, color, uv0, uv1, uv2, uv3, normal }` |
+| `PARTICLE`                         | `{ position, uv, color, light }`                  |
+| `POSITION`                         | `{ position }`                                    |
+| `POSITION_COLOR`                   | `{ position, color }`                             |
+| `POSITION_COLOR_NORMAL`            | `{ position, color, normal }`                     |
+| `POSITION_COLOR_LIGHTMAP`          | `{ position, color, light }`                      |
+| `POSITION_TEX`                     | `{ position, uv }`                                |
+| `POSITION_TEX_COLOR`               | `{ position, uv, color }`                         |
+| `POSITION_COLOR_TEX_LIGHTMAP`      | `{ position, color, uv, light }`                  |
+| `POSITION_TEX_LIGHTMAP_COLOR`      | `{ position, uv, light, color }`                  |
+| `POSITION_TEX_COLOR_NORMAL`        | `{ position, uv, color, normal }`                 |
+| `POSITION_COLOR_LINE_WIDTH`        | `{ position, color, line width }`                 |
+| `POSITION_COLOR_NORMAL_LINE_WIDTH` | `{ position, color, normal, line width }`         |
 
 ### Draw Modes {#draw-modes}
 
-The draw mode defines how the data is drawn. The following draw modes are available at `VertexFormat.Mode`:
+The draw mode, a `PrimitiveTopology`, decides how those vertices become lines, triangles, or quads.
+A pipeline names one.
+The world rendering example reads it back and branches on `PrimitiveTopology.QUADS`.
 
 | Draw Mode          | Description                                                                                                                           |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `LINES`            | Each element is made up of 2 vertices and is represented as a single line.                                                            |
-| `LINE_STRIP`       | The first element requires 2 vertices. Additional elements are drawn with just 1 new vertex, creating a continuous line.              |
-| `DEBUG_LINES`      | Similar to `Mode.LINES`, but the line is always exactly one pixel wide on the screen.                                                 |
-| `DEBUG_LINE_STRIP` | Same as `Mode.LINE_STRIP`, but lines are always one pixel wide.                                                                       |
+| `DEBUG_LINES`      | Same vertices as `LINES`, and the line is always one pixel wide.                                                                      |
+| `DEBUG_LINE_STRIP` | The first line takes 2 vertices. Each additional vertex extends that line, and the line is always one pixel wide.                     |
+| `POINTS`           | Each vertex is drawn as its own point.                                                                                                |
 | `TRIANGLES`        | Each element is made up of 3 vertices, forming a triangle.                                                                            |
 | `TRIANGLE_STRIP`   | Starts with 3 vertices for the first triangle. Each additional vertex forms a new triangle with the last two vertices.                |
 | `TRIANGLE_FAN`     | Starts with 3 vertices for the first triangle. Each additional vertex forms a new triangle with the first vertex and the last vertex. |
@@ -72,128 +76,128 @@ The draw mode defines how the data is drawn. The following draw modes are availa
 
 ### Writing to the `BufferBuilder` {#writing-to-the-bufferbuilder}
 
-Once the `BufferBuilder` is initialized, you can write data to it.
+Once a `BufferBuilder` is ready, vertices are added one at a time with `addVertex(Matrix4fc, float, float, float)`.
+The matrix is the transformation matrix, covered below.
+The three floats are the vertex position.
 
-The `BufferBuilder` allows us to construct our buffer, vertex by vertex. To add a vertex, we use the `buffer.addVertex(Matrix4f, float, float, float)` method. The `Matrix4f` parameter is the transformation matrix, which we'll discuss in more detail later. The three float parameters represent the (x, y, z) coordinates of the vertex position.
+`addVertex` returns a vertex builder for the rest of that vertex.
+The values have to follow the `VertexFormat` order.
+After one vertex is finished, keep adding vertices until the primitive is done.
 
-This method returns a vertex builder, which we can use to specify additional information for the vertex. It's crucial to follow the order of our defined `VertexFormat` when adding this information. If we don't, the backend might not interpret our data correctly. After we've finished building a vertex, just continue adding more vertices and data to the buffer until you're done.
-
-It's also worth understanding the concept of culling. Culling is the process of removing faces of a 3D shape that aren't visible from the viewer's perspective. If the vertices for a face are specified in the wrong order, the face might not render correctly due to culling.
+Culling drops faces that face away from the camera.
+If a face's vertices are wound in the wrong order, that face is the one that gets dropped.
 
 #### What Is a Transformation Matrix? {#what-is-a-transformation-matrix}
 
-A transformation matrix is a 4x4 matrix that is used to transform a vector. In Minecraft, the transformation matrix is just transforming the coordinates we give into the `addVertex` call. The transformations can scale our model, move it around and rotate it.
+A transformation matrix changes the coordinates you submit before they are drawn.
+It can translate, scale, and rotate.
 
-It's sometimes referred to as a position matrix, or a model matrix.
+World rendering passes a `Matrix4fc` into `addVertex`.
+HUD rendering is 2D.
+`GuiGraphicsExtractor#pose()` returns a `Matrix3x2fStack`, and `fill` / `fillGradient` read that stack for you.
+Set the transform, then call the draw method.
+The matrix stays on the pose stack.
 
-It's usually obtained via the `Matrix3x2fStack` class, which can be obtained via the `GuiGraphicsExtractor` object by calling the `GuiGraphicsExtractor#pose()` method.
+#### How a Triangle Strip Is Built {#how-a-triangle-strip-is-built}
 
-#### Rendering a Triangle Strip {#rendering-a-triangle-strip}
+A `TRIANGLE_STRIP` reuses vertices.
+Suppose the strip is submitted in this order:
 
-It's easier to explain how to write to the `BufferBuilder` using a practical example. Let's say we want to render something using the `VertexFormat.Mode.TRIANGLE_STRIP` draw mode and the `POSITION_COLOR` vertex format.
-
-We're going to draw vertices at the following points on the HUD (in order):
-
-```text:no-line-numbers
+```text
 (20, 20)
 (5, 40)
 (35, 40)
 (20, 60)
 ```
 
-This should give us a lovely diamond - since we're using the `TRIANGLE_STRIP` draw mode, the renderer will perform the following steps:
+The first three vertices form a triangle.
+The fourth vertex forms a second triangle with the previous two.
+Together they are a diamond:
 
-![Four steps that show the placement of the vertices on the screen to form two triangles](/assets/develop/rendering/concepts-practical-example-draw-process.png)
+![Four steps that place vertices into a triangle strip and end as a diamond](/assets/develop/rendering/concepts-practical-example-draw-process.png)
 
-Since we're drawing on the HUD in this example, we'll use the `HudElementRegistry`:
+That figure is only the topology.
+The example mod below does not submit these vertices.
+It draws rectangles with `fillGradient`.
 
-::: warning IMPORTANT UPDATE
+## The Matrix Stack {#the-matrix-stack}
 
-Starting from 1.21.8, the matrix stack passed for HUD rendering has been changed from `PoseStack` to `Matrix3x2fStack`. Most methods are slightly different and no longer take a `z` parameter, but the concepts are the same.
+HUD code transforms with the `Matrix3x2fStack` from `graphics.pose()`.
 
-Additionally, the code below does not fully match the explanation above: you do not need to manually write to the `BufferBuilder`, because `GuiGraphicsExtractor` methods automatically write to the HUD's `BufferBuilder` during preparation.
+- `pushMatrix()` pushes a copy of the current matrix
+- `popMatrix()` restores the matrix from before the matching `pushMatrix()`
+- `translate(x, y)` moves what you draw
+- `scale(x, y)` scales around the origin
+- `rotate(radians)` rotates around the origin
 
-Read the important update above for more information.
+`translate`, `scale`, and `rotate` each post-multiply.
+The last call is applied to the vertex first.
+
+::: warning
+
+Push before you change the stack, and pop after the draw call.
+If you skip the pop, every later HUD element inherits your transform.
 
 :::
 
-**Element registration:**
+The example mod registers one HUD element:
 
 <<< @/reference/latest/src/client/java/com/example/docs/rendering/RenderingConceptsEntrypoint.java#registration
 
-**Implementation of `hudLayer()`:**
+That element draws three squares.
+Each square is submitted centered on the origin, then moved into place.
+`DeltaTracker` is part of the `HudElement` signature.
+These animations follow the wall clock with `Util.getMillis()`, so they keep running while the game is paused.
+Tick-synced animation is covered in [Rendering in the HUD](./hud#delta-tracker).
 
 <<< @/reference/latest/src/client/java/com/example/docs/rendering/RenderingConceptsEntrypoint.java#hud_layer
 
-This results in the following being drawn on the HUD:
+### Drawing a Gradient Square {#drawing-a-gradient-square}
 
-![Final Result](/assets/develop/rendering/concepts-practical-example-final-result.png)
+`fillGradient(x1, y1, x2, y2, colorFrom, colorTo)` records a rectangle.
+`colorFrom` is painted along `y1`, and `colorTo` along `y2`.
 
-::: tip
+The call below submits a 20×20 square from `(-10, -10)` to `(10, 10)`, so the square's center is the origin.
+`translate(40, 40)` is already on the stack when `fillGradient` runs, so that center is drawn at `(40, 40)`.
+`y1` is -10 and `y2` is 10, so the top edge is gray and the bottom edge is black.
+The corners land on `(30, 30)` and `(50, 50)`.
 
-Try mess around with the colors and positions of the vertices to see what happens! You can also try using different draw modes and vertex formats.
+<<< @/reference/latest/src/client/java/com/example/docs/rendering/RenderingConceptsEntrypoint.java#gradient_square
 
-:::
+![A 20 by 20 gradient square, gray on top and black on the bottom, centered at (40, 40)](/assets/develop/rendering/concepts-hud-gradient-square.png)
 
-## The `PoseStack` {#the-posestack}
+### Scaling the Square {#scaling-the-square}
 
-::: warning
+`Mth.sin` returns a value from -1 to 1.
+`Mth.sin(Util.getMillis() / 500F) / 2F + 1.5F` therefore moves between 1 and 2, and it repeats about every 3 seconds.
 
-This section's code and the text are discussing different things!
-
-The code showcases `Matrix3x2fStack`, which is used for HUD rendering since 1.21.8, while the text describes `PoseStack`, which has slightly different methods.
-
-Read the important update above for more information.
-
-:::
-
-After learning how to write to the `BufferBuilder`, you might be wondering how to transform your model - or even animate it. This is where the `PoseStack` class comes in.
-
-The `PoseStack` class has the following methods:
-
-- `pushPose()` - Pushes a new matrix onto the stack.
-- `popPose()` - Pops the top matrix off the stack.
-- `last()` - Returns the top matrix on the stack.
-- `translate(x, y, z)` - Translates the top matrix on the stack.
-- `translate(vec3)`
-- `scale(x, y, z)` - Scales the top matrix on the stack.
-
-You can also multiply the top matrix on the stack using quaternions, which we will cover in the next section.
-
-Taking from our example above, we can make our diamond scale up and down by using the `PoseStack` and the `tickDelta` - which is the "progress" between the last game tick and the next game tick. We'll clarify this later in the [Rendering in the HUD](./hud#render-tick-counter) page.
-
-::: warning
-
-You must first push the matrix stack and then pop it after you're done with it. If you don't, you'll end up with a broken matrix stack, which will cause rendering issues.
-
-Make sure to push the matrix stack before you get a transformation matrix!
-
-:::
+`scale` is called after `translate`, so the scale is applied first.
+The square is still centered on the origin when it is scaled, and only then moved to `(110, 40)`.
+It grows and shrinks around its own center.
+At 1 it is 20×20.
+At 2 it is 40×40.
 
 <<< @/reference/latest/src/client/java/com/example/docs/rendering/RenderingConceptsEntrypoint.java#scaling_square
 
-![A video showing the diamond scaling up and down](/assets/develop/rendering/concepts-matrix-stack.webp)
+![The same gradient square at scale 1 and at scale 2, both centered on (110, 40)](/assets/develop/rendering/concepts-hud-scaling.png)
 
-## Quaternions (Rotating Things) {#quaternions-rotating-things}
+### Rotating the Square {#rotating-the-square}
 
-::: warning
+`Matrix3x2fStack.rotate` takes radians, not degrees.
+`Math.toRadians` does that conversion.
+On the HUD the Y axis points down, so a positive angle turns clockwise.
 
-This section's code and the text are discussing different things!
-
-The code showcases rendering on the HUD, while the text describes rendering the 3D world space.
-
-Read the important update above for more information.
-
-:::
-
-Quaternions are a way of representing rotations in 3D space. They are used to rotate the top matrix on the `PoseStack` via the `rotateAround(quaternionfc, x, y, z)` method.
-
-It's highly unlikely you'll need to ever use a Quaternion class directly, since Minecraft provides various pre-built Quaternion instances in its `Axis` utility class.
-
-Let's say we want to rotate our square around the z-axis. We can do this by using the `PoseStack` and the `rotateAround(quaternionfc, x, y, z)` method.
+`rotate` is called after `translate`, so the rotation happens first.
+The square is centered on the origin, which means it spins around its own center.
+The translation then parks that center at `(180, 40)`.
+`Util.getMillis() / 20.0` is one degree per 20 milliseconds, so a full turn takes 7.2 seconds.
 
 <<< @/reference/latest/src/client/java/com/example/docs/rendering/RenderingConceptsEntrypoint.java#rotating_square
 
-The result of this is the following:
+![The gradient square unrotated, and the same square rotated 45 degrees clockwise around (180, 40)](/assets/develop/rendering/concepts-hud-rotation.png)
 
-![A video showing the diamond rotating around the z-axis](/assets/develop/rendering/concepts-quaternions.webp)
+At 45 degrees the corners point up, down, left, and right, and the gray top edge has rotated with them.
+The diamond in the triangle-strip figure is a separate primitive, built from four submitted vertices.
+
+World-space rendering uses a `PoseStack` instead of this 2D stack.
+The [block entity renderer](../blocks/block-entity-renderer#moving-around) page rotates with `rotateDegrees` and an `Axis`.

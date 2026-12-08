@@ -2,73 +2,75 @@ package com.example.docs.rendering;
 
 import org.joml.Matrix3x2fStack;
 
+import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.util.Mth;
+import net.minecraft.util.Util;
 
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 
 import com.example.docs.ExampleMod;
 
 public class RenderingConceptsEntrypoint implements ClientModInitializer {
-	public float totalTickProgress = 0F;
-
 	@Override
 	public void onInitializeClient() {
-		// "A Practical Example: Rendering a Triangle Strip"
 		// #region registration
-		HudElementRegistry.addLast(ExampleMod.id("last_element"), this.hudLayer());
+		HudElementRegistry.addLast(ExampleMod.id("last_element"), this::extractHud);
 		// #endregion registration
 	}
 
 	// #region hud_layer
-	private HudElement hudLayer() {
-		return (graphics, deltaTracker) -> {
-			// #endregion hud_layer
-
-			if (false) {
-				return;
-			}
-
-			// #region hud_layer
-			// #region scaling_square
-			Matrix3x2fStack matrices = graphics.pose();
-
-			// Store the total tick delta in a field, so we can use it later.
-			this.totalTickProgress += deltaTracker.getGameTimeDeltaPartialTick(true);
-
-			// Push a new matrix onto the stack.
-			matrices.pushMatrix();
-			// #endregion scaling_square
-
-			// #region scaling_square
-			// Scale the matrix by 0.5 to make the triangle smaller and larger over time.
-			float scaleAmount = Mth.sin(this.totalTickProgress / 10F) / 2F + 1.5F;
-
-			// Apply the scaling amount to the matrix.
-			// We don't need to scale the Z axis since it's on the HUD and 2D.
-			matrices.scale(scaleAmount, scaleAmount);
-			// #endregion scaling_square
-			matrices.scale(1 / scaleAmount, 1 / scaleAmount);
-			matrices.translate(60f, 60f);
-			// #region rotating_square
-			// Lerp between 0 and 360 degrees over time.
-			float rotationAmount = this.totalTickProgress / 50F % 360;
-			matrices.rotate(rotationAmount);
-			// Shift entire square so that it rotates in its center.
-			matrices.translate(-20f, -40f);
-			// #endregion rotating_square
-			// #endregion hud_layer
-			graphics.fillGradient(5, 20, 35, 60, 0xFF414141, 0xFF000000);
-
-			// #region hud_layer
-			// #region scaling_square
-			// We do not need to manually write to the buffer. GuiGraphics methods write to GUI buffer in `GuiRenderer` at the end of preparation.
-
-			// Pop our matrix from the stack.
-			matrices.popMatrix();
-			// #endregion scaling_square
-		};
+	private void extractHud(GuiGraphicsExtractor graphics, DeltaTracker deltaTracker) {
+		// deltaTracker is the tick progress. These examples follow the wall clock instead.
+		this.drawGradientSquare(graphics);
+		this.drawScalingSquare(graphics);
+		this.drawRotatingSquare(graphics);
 	}
 	// #endregion hud_layer
+
+	// #region gradient_square
+	private void drawGradientSquare(GuiGraphicsExtractor graphics) {
+		Matrix3x2fStack matrices = graphics.pose();
+
+		matrices.pushMatrix();
+		// The square is centered on the origin. This moves that center to (40, 40).
+		matrices.translate(40f, 40f);
+		// x1, y1, x2, y2, color along y1, color along y2. A 20×20 square centered on the origin.
+		graphics.fillGradient(-10, -10, 10, 10, 0xFF414141, 0xFF000000);
+		matrices.popMatrix();
+	}
+	// #endregion gradient_square
+
+	// #region scaling_square
+	private void drawScalingSquare(GuiGraphicsExtractor graphics) {
+		Matrix3x2fStack matrices = graphics.pose();
+
+		matrices.pushMatrix();
+		// Oscillates between 1 and 2.
+		float scaleAmount = Mth.sin(Util.getMillis() / 500F) / 2F + 1.5F;
+
+		// scale() is called last, so it runs first and the square grows around its own center.
+		matrices.translate(110f, 40f);
+		matrices.scale(scaleAmount, scaleAmount);
+		graphics.fillGradient(-10, -10, 10, 10, 0xFF414141, 0xFF000000);
+		matrices.popMatrix();
+	}
+	// #endregion scaling_square
+
+	// #region rotating_square
+	private void drawRotatingSquare(GuiGraphicsExtractor graphics) {
+		Matrix3x2fStack matrices = graphics.pose();
+
+		matrices.pushMatrix();
+		// One full turn every 7.2 seconds. rotate() takes radians, and positive angles turn clockwise.
+		float rotationRadians = (float) Math.toRadians((Util.getMillis() / 20.0) % 360.0);
+
+		// rotate() is called last, so the centered square spins around its own center, then moves to (180, 40).
+		matrices.translate(180f, 40f);
+		matrices.rotate(rotationRadians);
+		graphics.fillGradient(-10, -10, 10, 10, 0xFF414141, 0xFF000000);
+		matrices.popMatrix();
+	}
+	// #endregion rotating_square
 }
